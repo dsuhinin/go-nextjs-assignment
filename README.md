@@ -8,7 +8,7 @@ We evaluate decision quality, not line count. Scoped for **2–3 hours**; submit
 
 **Requires:** Node.js 20.9+, Go 1.22+, a free [Supabase](https://supabase.com) project.
    
-```bash
+```bash     
 npm install
 cp .env.local.template .env.local
 # Set NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY,

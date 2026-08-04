@@ -2,12 +2,12 @@
 
 Kontrora is a PSA platform (projects, tasks, time tracking, clients). You'll add a Go microservice for milestone escrow — locking funds and releasing them per approved milestone — and wire it into the existing Next.js app.
 
-We evaluate decision quality, not line count. Scoped for **2–3 hours**; submit what you have and note unfinished work. **Part 1 is the core evaluation.** Part 2 stubs are already in the repo — finish them after the service works.
+We evaluate decision quality, not line count. Scoped for **2–3 hours**; submit what you have and note unfinished work. **Part 1 is the core evaluation.** Part 2 stubs are already in the repo — finish them after the service works.    
 
 ## Setup
 
 **Requires:** Node.js 20.9+, Go 1.22+, a free [Supabase](https://supabase.com) project.
-
+   
 ```bash
 npm install
 cp .env.local.template .env.local

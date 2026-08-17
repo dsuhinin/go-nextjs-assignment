@@ -196,6 +196,36 @@ standard and is left as a documented design to keep the focus tight:
 - **Approve is not idempotent** (see Idempotency above) — accepted gap.
 - **Implement and load-test the outbox worker.**
 
+## Part 2 — Next.js integration (not completed)
+
+I deliberately spent my time on the backend (the Go escrow service — Part 1, the
+core evaluation), so I did **not** implement the Next.js stubs. They remain as
+shipped:
+
+- `app/api/projects/[projectId]/escrow/route.js` — still returns `501 Not
+  Implemented`; the auth guard (`requireAuthAndPermission`) is already wired.
+- `components/project-escrow.tsx` — still a `TODO` (types are defined).
+
+What is left to do, and the key things to get right:
+
+- **Proxy (`route.js`)** — keep the existing auth guard, then forward to the Go
+  service: `GET /escrow/{id}`, `POST /escrow`, and the approve/claim endpoints.
+  It also needs to resolve the escrow id for a project (store it on create, or
+  look it up), since the Go service is keyed by escrow id, not project id.
+- **Component (`project-escrow.tsx`)** — fetch state, create form, approve button
+  (client), claim button (contractor), re-fetch after each action, plus loading
+  and error states.
+
+**Important API caveat for whoever finishes this:** the Go request bodies are
+
+- create `POST /escrow`: `{project_id, client_id, contractor_id, total_milestones, amount_per_milestone}`
+- approve `POST /escrow/:id/approve-milestone`: `{caller_id}`  (must be the client)
+- claim  `POST /escrow/:id/claim-milestone`: `{caller_id, milestone_no}`  (must be the contractor)
+
+The claim endpoint now requires **`milestone_no`** (for idempotency — see above).
+The UI must send the next milestone number, i.e. `milestones_claimed + 1`. A claim
+without it, or with the wrong number, is rejected.
+
 ## How I'd design `cancel_escrow`
 
 `cancel_escrow` would also be a Postgres function, for the same atomicity reason.

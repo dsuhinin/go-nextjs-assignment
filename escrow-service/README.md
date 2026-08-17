@@ -194,6 +194,10 @@ standard and is left as a documented design to keep the focus tight:
   balance/ledger, so the escrow models milestone *counts* rather than actually held
   funds. A fuller model would add a funding step before the escrow becomes active.
 - **Approve is not idempotent** (see Idempotency above) — accepted gap.
+- **Config validation.** `config.Load` only checks that required vars are present;
+  it doesn't validate values (e.g. `LOG_LEVEL`/`LOG_FORMAT` against an allowed set,
+  positive timeouts, a well-formed `SUPABASE_URL`). Nice to have: validate on load
+  and fail fast with a clear message instead of silently falling back.
 - **Implement and load-test the outbox worker.**
 
 ## Part 2 — Next.js integration (not completed)

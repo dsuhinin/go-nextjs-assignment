@@ -194,6 +194,11 @@ standard and is left as a documented design to keep the focus tight:
   balance/ledger, so the escrow models milestone *counts* rather than actually held
   funds. A fuller model would add a funding step before the escrow becomes active.
 - **Approve is not idempotent** (see Idempotency above) — accepted gap.
+- **`/healthz` is liveness-only.** It returns `200` without checking dependencies.
+  Nice to have: a readiness check that verifies the Supabase/Postgres connection
+  (and any downstream) so orchestrators don't route traffic to an instance that
+  can't reach its database — ideally split into `/livez` (process up) and
+  `/readyz` (dependencies healthy).
 - **Config validation.** `config.Load` only checks that required vars are present;
   it doesn't validate values (e.g. `LOG_LEVEL`/`LOG_FORMAT` against an allowed set,
   positive timeouts, a well-formed `SUPABASE_URL`). Nice to have: validate on load

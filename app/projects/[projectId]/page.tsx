@@ -5,6 +5,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/hooks/useAuth';
 import { createClientSupabase } from '@/lib/supabase';
 import { RoleGuard } from '@/components/role-guard';
+import { ProjectEscrow } from '@/components/project-escrow';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -233,6 +234,17 @@ export default function ProjectDetailPage() {
             )}
           </CardContent>
         </Card>
+
+        {/* Milestone escrow (Part 2). DEMO wiring: the logged-in user acts as
+            both client and contractor so the whole flow is clickable by one
+            privileged account (the proxy auth guard needs MANAGE_PROJECTS). */}
+        {userProfile?.id && (
+          <ProjectEscrow
+            projectId={projectId}
+            currentUserId={userProfile.id}
+            contractorId={userProfile.id}
+          />
+        )}
       </div>
     </RoleGuard>
   );

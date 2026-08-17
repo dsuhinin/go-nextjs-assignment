@@ -21,18 +21,6 @@ type Config struct {
 	Output  io.Writer  // where logs go (default: os.Stdout)
 }
 
-// ConfigFromEnv reads logger settings from the environment:
-//
-//	LOG_LEVEL   debug | info | warn | error   (default info)
-//	LOG_FORMAT  json | text                   (default json)
-func ConfigFromEnv(service string) Config {
-	return Config{
-		Level:   ParseLevel(os.Getenv("LOG_LEVEL")),
-		Format:  os.Getenv("LOG_FORMAT"),
-		Service: service,
-	}
-}
-
 // New builds a structured logger from cfg.
 func New(cfg Config) *slog.Logger {
 	out := cfg.Output

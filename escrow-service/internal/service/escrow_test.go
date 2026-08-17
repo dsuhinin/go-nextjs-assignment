@@ -2,12 +2,14 @@ package service_test
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/kontrora/escrow-service/internal/apperr"
 	"github.com/kontrora/escrow-service/internal/model"
 	"github.com/kontrora/escrow-service/internal/repository"
 	"github.com/kontrora/escrow-service/internal/service"
@@ -105,7 +107,10 @@ func TestCreateEscrow_Error(t *testing.T) {
 			svc := service.New(repo)
 
 			_, err := svc.CreateEscrow(context.Background(), tt.req)
-			require.ErrorIs(t, err, service.ErrInvalidInput)
+			var ae *apperr.Error
+			require.ErrorAs(t, err, &ae)
+			assert.Equal(t, http.StatusBadRequest, ae.Status)
+			assert.Equal(t, "bad_request", ae.Code)
 		})
 	}
 }
@@ -128,22 +133,25 @@ func TestGetEscrow_Ok(t *testing.T) {
 
 func TestGetEscrow_Error(t *testing.T) {
 	tests := []struct {
-		name    string
-		repoRet *model.Escrow
-		repoErr error
-		wantErr error
+		name       string
+		repoRet    *model.Escrow
+		repoErr    error
+		wantStatus int
+		wantCode   string
 	}{
 		{
-			name:    "not found",
-			repoRet: nil,
-			repoErr: nil,
-			wantErr: service.ErrNotFound,
+			name:       "not found",
+			repoRet:    nil,
+			repoErr:    nil,
+			wantStatus: http.StatusNotFound,
+			wantCode:   "not_found",
 		},
 		{
-			name:    "repo failure",
-			repoRet: nil,
-			repoErr: assert.AnError,
-			wantErr: assert.AnError,
+			name:       "repo failure",
+			repoRet:    nil,
+			repoErr:    assert.AnError,
+			wantStatus: http.StatusInternalServerError,
+			wantCode:   "internal",
 		},
 	}
 
@@ -155,7 +163,10 @@ func TestGetEscrow_Error(t *testing.T) {
 			repo.EXPECT().GetByID(gomock.Any(), "esc-1").Return(tt.repoRet, tt.repoErr)
 
 			_, err := svc.GetEscrow(context.Background(), "esc-1")
-			require.ErrorIs(t, err, tt.wantErr)
+			var ae *apperr.Error
+			require.ErrorAs(t, err, &ae)
+			assert.Equal(t, tt.wantStatus, ae.Status)
+			assert.Equal(t, tt.wantCode, ae.Code)
 		})
 	}
 }
@@ -218,25 +229,28 @@ func TestApproveMilestone_Ok(t *testing.T) {
 
 func TestApproveMilestone_Error(t *testing.T) {
 	tests := []struct {
-		name    string
-		escrow  *model.Escrow
-		getErr  error
-		caller  string
-		update  func(_ context.Context, e *model.Escrow, _ ...string) (*model.Escrow, error)
-		wantErr error
+		name       string
+		escrow     *model.Escrow
+		getErr     error
+		caller     string
+		update     func(_ context.Context, e *model.Escrow, _ ...string) (*model.Escrow, error)
+		wantStatus int
+		wantCode   string
 	}{
 		{
-			name:    "not found",
-			escrow:  nil,
-			caller:  "client-1",
-			wantErr: service.ErrNotFound,
+			name:       "not found",
+			escrow:     nil,
+			caller:     "client-1",
+			wantStatus: http.StatusNotFound,
+			wantCode:   "not_found",
 		},
 		{
-			name:    "repo failure on get",
-			escrow:  nil,
-			getErr:  assert.AnError,
-			caller:  "client-1",
-			wantErr: assert.AnError,
+			name:       "repo failure on get",
+			escrow:     nil,
+			getErr:     assert.AnError,
+			caller:     "client-1",
+			wantStatus: http.StatusInternalServerError,
+			wantCode:   "internal",
 		},
 		{
 			name: "forbidden: not the client",
@@ -246,11 +260,12 @@ func TestApproveMilestone_Error(t *testing.T) {
 				TotalMilestones: 3,
 				Status:          model.StatusActive,
 			},
-			caller:  "someone-else",
-			wantErr: service.ErrForbidden,
+			caller:     "someone-else",
+			wantStatus: http.StatusForbidden,
+			wantCode:   "forbidden",
 		},
 		{
-			name: "invalid state: all approved",
+			name: "conflict: all approved",
 			escrow: &model.Escrow{
 				ID:                 "esc-1",
 				ClientID:           "client-1",
@@ -258,11 +273,12 @@ func TestApproveMilestone_Error(t *testing.T) {
 				MilestonesApproved: 3,
 				Status:             model.StatusActive,
 			},
-			caller:  "client-1",
-			wantErr: service.ErrInvalidState,
+			caller:     "client-1",
+			wantStatus: http.StatusConflict,
+			wantCode:   "conflict",
 		},
 		{
-			name: "invalid state: escrow not active",
+			name: "bad request: escrow not active",
 			escrow: &model.Escrow{
 				ID:                 "esc-1",
 				ClientID:           "client-1",
@@ -270,8 +286,9 @@ func TestApproveMilestone_Error(t *testing.T) {
 				MilestonesApproved: 0,
 				Status:             model.StatusCancelled,
 			},
-			caller:  "client-1",
-			wantErr: service.ErrInvalidState,
+			caller:     "client-1",
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "bad_request",
 		},
 		{
 			name: "conflict: lost the race",
@@ -286,7 +303,8 @@ func TestApproveMilestone_Error(t *testing.T) {
 			update: func(context.Context, *model.Escrow, ...string) (*model.Escrow, error) {
 				return nil, repository.ErrConflict
 			},
-			wantErr: service.ErrConflict,
+			wantStatus: http.StatusConflict,
+			wantCode:   "conflict",
 		},
 		{
 			name: "repo failure on update",
@@ -301,7 +319,8 @@ func TestApproveMilestone_Error(t *testing.T) {
 			update: func(context.Context, *model.Escrow, ...string) (*model.Escrow, error) {
 				return nil, assert.AnError
 			},
-			wantErr: assert.AnError,
+			wantStatus: http.StatusInternalServerError,
+			wantCode:   "internal",
 		},
 	}
 
@@ -316,7 +335,10 @@ func TestApproveMilestone_Error(t *testing.T) {
 			}
 
 			_, err := svc.ApproveMilestone(context.Background(), "esc-1", tt.caller)
-			require.ErrorIs(t, err, tt.wantErr)
+			var ae *apperr.Error
+			require.ErrorAs(t, err, &ae)
+			assert.Equal(t, tt.wantStatus, ae.Status)
+			assert.Equal(t, tt.wantCode, ae.Code)
 		})
 	}
 }
@@ -325,7 +347,7 @@ func TestClaimMilestone_Ok(t *testing.T) {
 	repo := mocks.NewMockRepositoryProvider(gomock.NewController(t))
 	svc := service.New(repo)
 
-	repo.EXPECT().ClaimMilestone(gomock.Any(), "esc-1", "contractor-1").Return(
+	repo.EXPECT().ClaimMilestone(gomock.Any(), "esc-1", "contractor-1", 2).Return(
 		&model.Escrow{
 			ID:                 "esc-1",
 			ContractorID:       "contractor-1",
@@ -337,41 +359,53 @@ func TestClaimMilestone_Ok(t *testing.T) {
 		nil,
 	)
 
-	got, err := svc.ClaimMilestone(context.Background(), "esc-1", "contractor-1")
+	got, err := svc.ClaimMilestone(context.Background(), "esc-1", "contractor-1", 2)
 	require.NoError(t, err)
 	assert.Equal(t, 2, got.MilestonesClaimed)
 }
 
 func TestClaimMilestone_Error(t *testing.T) {
 	tests := []struct {
-		name    string
-		repoErr error
-		wantErr error
+		name       string
+		repoErr    error
+		wantStatus int
+		wantCode   string
 	}{
 		{
-			name:    "not found",
-			repoErr: repository.ErrNotFound,
-			wantErr: service.ErrNotFound,
+			name:       "not found",
+			repoErr:    repository.ErrNotFound,
+			wantStatus: http.StatusNotFound,
+			wantCode:   "not_found",
 		},
 		{
-			name:    "forbidden: not the contractor",
-			repoErr: repository.ErrForbidden,
-			wantErr: service.ErrForbidden,
+			name:       "forbidden: not the contractor",
+			repoErr:    repository.ErrForbidden,
+			wantStatus: http.StatusForbidden,
+			wantCode:   "forbidden",
 		},
 		{
-			name:    "invalid state: nothing approved",
-			repoErr: repository.ErrInvalidState,
-			wantErr: service.ErrInvalidState,
+			name:       "bad request: escrow not active",
+			repoErr:    repository.ErrNotActive,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "bad_request",
 		},
 		{
-			name:    "conflict: already claimed",
-			repoErr: repository.ErrConflict,
-			wantErr: service.ErrConflict,
+			name:       "conflict: nothing approved",
+			repoErr:    repository.ErrInvalidState,
+			wantStatus: http.StatusConflict,
+			wantCode:   "conflict",
 		},
 		{
-			name:    "repo failure",
-			repoErr: assert.AnError,
-			wantErr: assert.AnError,
+			name:       "conflict: already claimed",
+			repoErr:    repository.ErrConflict,
+			wantStatus: http.StatusConflict,
+			wantCode:   "conflict",
+		},
+		{
+			name:       "repo failure",
+			repoErr:    assert.AnError,
+			wantStatus: http.StatusInternalServerError,
+			wantCode:   "internal",
 		},
 	}
 
@@ -380,10 +414,13 @@ func TestClaimMilestone_Error(t *testing.T) {
 			repo := mocks.NewMockRepositoryProvider(gomock.NewController(t))
 			svc := service.New(repo)
 
-			repo.EXPECT().ClaimMilestone(gomock.Any(), "esc-1", "contractor-1").Return(nil, tt.repoErr)
+			repo.EXPECT().ClaimMilestone(gomock.Any(), "esc-1", "contractor-1", 2).Return(nil, tt.repoErr)
 
-			_, err := svc.ClaimMilestone(context.Background(), "esc-1", "contractor-1")
-			require.ErrorIs(t, err, tt.wantErr)
+			_, err := svc.ClaimMilestone(context.Background(), "esc-1", "contractor-1", 2)
+			var ae *apperr.Error
+			require.ErrorAs(t, err, &ae)
+			assert.Equal(t, tt.wantStatus, ae.Status)
+			assert.Equal(t, tt.wantCode, ae.Code)
 		})
 	}
 }

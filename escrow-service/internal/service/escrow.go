@@ -3,11 +3,11 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/kontrora/escrow-service/internal/apperr"
 	"github.com/kontrora/escrow-service/internal/model"
 	"github.com/kontrora/escrow-service/internal/repository"
 )
@@ -19,7 +19,7 @@ type RepositoryProvider interface {
 	Create(ctx context.Context, e *model.Escrow) (*model.Escrow, error)
 	GetByID(ctx context.Context, id string) (*model.Escrow, error)
 	UpdateConditional(ctx context.Context, e *model.Escrow, filters ...string) (*model.Escrow, error)
-	ClaimMilestone(ctx context.Context, id, callerID string) (*model.Escrow, error)
+	ClaimMilestone(ctx context.Context, id, callerID string, milestoneNo int) (*model.Escrow, error)
 }
 
 // Service contains the business logic for escrow operations.
@@ -35,13 +35,13 @@ func New(repo RepositoryProvider) *Service {
 // CreateEscrow validates the request and creates a new active escrow.
 func (s *Service) CreateEscrow(ctx context.Context, req model.CreateEscrowRequest) (*model.Escrow, error) {
 	if req.ProjectID == "" || req.ClientID == "" || req.ContractorID == "" {
-		return nil, fmt.Errorf("%w: project_id, client_id, and contractor_id are required", ErrInvalidInput)
+		return nil, apperr.BadRequest("project_id, client_id, and contractor_id are required")
 	}
 	if req.TotalMilestones <= 0 {
-		return nil, fmt.Errorf("%w: total_milestones must be > 0", ErrInvalidInput)
+		return nil, apperr.BadRequest("total_milestones must be > 0")
 	}
 	if req.AmountPerMilestone <= 0 {
-		return nil, fmt.Errorf("%w: amount_per_milestone must be > 0", ErrInvalidInput)
+		return nil, apperr.BadRequest("amount_per_milestone must be > 0")
 	}
 
 	escrow := &model.Escrow{
@@ -57,17 +57,21 @@ func (s *Service) CreateEscrow(ctx context.Context, req model.CreateEscrowReques
 		CreatedAt:          time.Now().UTC(),
 	}
 
-	return s.repo.Create(ctx, escrow)
+	created, err := s.repo.Create(ctx, escrow)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	return created, nil
 }
 
-// GetEscrow returns the escrow with the given ID, or ErrNotFound.
+// GetEscrow returns the escrow with the given ID, or a not-found error.
 func (s *Service) GetEscrow(ctx context.Context, id string) (*model.Escrow, error) {
 	e, err := s.repo.GetByID(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, apperr.Internal(err)
 	}
 	if e == nil {
-		return nil, ErrNotFound
+		return nil, apperr.NotFound("escrow not found")
 	}
 	return e, nil
 }
@@ -85,19 +89,19 @@ func (s *Service) GetEscrow(ctx context.Context, id string) (*model.Escrow, erro
 func (s *Service) ApproveMilestone(ctx context.Context, id, callerID string) (*model.Escrow, error) {
 	e, err := s.repo.GetByID(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, apperr.Internal(err)
 	}
 	if e == nil {
-		return nil, ErrNotFound
+		return nil, apperr.NotFound("escrow not found")
 	}
 	if e.ClientID != callerID {
-		return nil, ErrForbidden
+		return nil, apperr.Forbidden("caller is not the client")
 	}
 	if e.Status != model.StatusActive {
-		return nil, fmt.Errorf("%w: escrow is %s, not active", ErrInvalidState, e.Status)
+		return nil, apperr.BadRequest("escrow is %s, not active", e.Status)
 	}
 	if e.MilestonesApproved >= e.TotalMilestones {
-		return nil, fmt.Errorf("%w: all milestones are already approved", ErrInvalidState)
+		return nil, apperr.Conflict("all milestones are already approved")
 	}
 
 	prevApproved := e.MilestonesApproved
@@ -112,20 +116,22 @@ func (s *Service) ApproveMilestone(ctx context.Context, id, callerID string) (*m
 	)
 	if err != nil {
 		if errors.Is(err, repository.ErrConflict) {
-			return nil, fmt.Errorf("%w: approval lost a race; retry", ErrConflict)
+			return nil, apperr.Conflict("approval lost a race; retry")
 		}
-		return nil, err
+		return nil, apperr.Internal(err)
 	}
 	return updated, nil
 }
 
-// ClaimMilestone claims the next approved milestone for the contractor.
+// ClaimMilestone claims a specific milestone for the contractor.
 //
 // A claim moves money, so it goes through the claim_milestone function, which
-// records the claim and the payment intent in one transaction. Validation and
-// locking happen inside the function; here we just translate its errors.
-func (s *Service) ClaimMilestone(ctx context.Context, id, callerID string) (*model.Escrow, error) {
-	updated, err := s.repo.ClaimMilestone(ctx, id, callerID)
+// records the claim and the payment intent in one transaction. Passing the
+// milestone number makes it idempotent: a retry targets the same number and is
+// recognised as already claimed. Validation and locking happen inside the
+// function; here we just translate its errors.
+func (s *Service) ClaimMilestone(ctx context.Context, id, callerID string, milestoneNo int) (*model.Escrow, error) {
+	updated, err := s.repo.ClaimMilestone(ctx, id, callerID, milestoneNo)
 	if err != nil {
 		return nil, mapClaimError(err)
 	}

@@ -17,8 +17,13 @@ Environment (read from repo-root `.env.local`):
 - `NEXT_PUBLIC_SUPABASE_URL` (required)
 - `SUPABASE_SERVICE_ROLE_KEY` (required)
 - `PORT` — listen port (default `4001`)
+- `APP_ENV` — `production` hides error internals from responses; anything else
+  (e.g. `development`) exposes cause + stack (default `production`)
 - `LOG_LEVEL` — `debug` | `info` | `warn` | `error` (default `info`)
 - `LOG_FORMAT` — `json` | `text` (default `json`)
+
+Config is loaded once into a struct (`internal/config`, via `caarlos0/env`) and
+passed to the components that need it.
 
 Apply the SQL in the Supabase SQL editor before running:
 
@@ -60,28 +65,34 @@ its whole body in a single transaction**. So the claim's critical section lives 
 `POST /rpc/claim_milestone`:
 
 ```
-UPDATE escrows SET milestones_claimed = milestones_claimed + 1   -- durable claim
-INSERT INTO outbox (...)                                         -- payment intent
+UPDATE escrows SET milestones_claimed = :milestone_no   -- durable claim
+INSERT INTO outbox (...)                                -- payment intent
 ```
 
 Both commit together or not at all. Inside the function `SELECT … FOR UPDATE` is
 valid, because there it really is one transaction.
 
 **Guarantee:** the claim and the payment intent are recorded atomically. There is
-no double-claim and no lost-payment window. A background worker (not implemented
-here — see below) drains the outbox and calls the payment provider, so delivery is
-**at-least-once**; the provider call must therefore be **idempotent**. Idempotency
-is also enforced at the DB level: `outbox` has `UNIQUE (escrow_id, milestone_no)`,
-so a retried claim for the same milestone hits the constraint instead of paying
-twice (`23505` → `409 Conflict`).
+no lost-payment window. A background worker (not implemented here — see below)
+drains the outbox and calls the payment provider, so delivery is **at-least-once**;
+the provider call must therefore be **idempotent**.
 
 ### Idempotency
 
-**Claim is idempotent** — at the database level. `outbox` has
-`UNIQUE (escrow_id, milestone_no)`, so a retried claim for the same milestone
-(e.g. the response was lost after the write committed) hits the constraint
-(`23505`) and returns `409` instead of paying the contractor twice. This matters
-because claim moves money.
+**Claim is idempotent** — the client passes the **milestone number** it is claiming
+(`milestone_no`), not "claim the next one". This is what makes a retry safe:
+
+- the only claimable number is `milestones_claimed + 1`, and it must be approved;
+- if the number is `≤ milestones_claimed` it was already claimed, so the function
+  returns `409` (`ES005`) and changes nothing;
+- so a retry after a lost response re-sends the **same** number and is recognised as
+  already claimed — it cannot claim a second, different milestone.
+
+Because the number comes from the client (not a server-side counter), the retry
+lands on the same row; `UNIQUE (escrow_id, milestone_no)` on `outbox` is the final
+backstop against two payment intents for one number (`23505` → `409`). Contrast this
+with a "claim the next one" design, where a retry would increment the counter again
+and pay for a *different* milestone — that is exactly what passing the number avoids.
 
 **Approve is NOT idempotent** — this is a known, accepted gap. A retry after a lost
 response would increment `milestones_approved` a second time. I left it out because:
@@ -96,22 +107,32 @@ With more time I'd add an `Idempotency-Key` header, persist processed keys, and
 short-circuit repeats — the same mechanism would then cover approve and any future
 non-transactional write.
 
-### Typed errors across the REST boundary
+### Structured errors across the layers
 
-`claim_milestone()` raises business errors with **custom SQLSTATE codes** rather
-than relying on message text, which is fragile and can change:
+Errors are a single structured object (`internal/apperr`) carrying an HTTP status,
+a message, an optional wrapped cause, and the stack where it was created. The
+handler renders it as JSON `{"error": ...}`; **outside production** it also adds
+`cause` and `stack` for debugging. Server-side (5xx) errors are always logged with
+the stack, so they are diagnosable from logs alone even in production.
 
-| SQLSTATE | Meaning        | HTTP |
-|----------|----------------|------|
-| `ES001`  | not found      | 404  |
-| `ES002`  | forbidden      | 403  |
-| `ES003`  | invalid state  | 409  |
-| `23505`  | already claimed| 409  |
+The flow across the boundary:
 
-The repository reads the `code` field from the PostgREST error body and maps it to
-a typed sentinel (`internal/repository/errors.go`); the service maps those to its
-own sentinels, and the handler maps sentinels to HTTP status codes. Each layer only
-knows about the layer below it.
+`claim_milestone()` raises business errors with **custom SQLSTATE codes** (stable,
+unlike message text):
+
+| SQLSTATE | Meaning              | HTTP |
+|----------|----------------------|------|
+| `ES001`  | not found            | 404  |
+| `ES002`  | forbidden            | 403  |
+| `ES003`  | not claimable next   | 409  |
+| `ES004`  | escrow not active    | 400  |
+| `ES005`  | already claimed      | 409  |
+| `23505`  | dup number (backstop)| 409  |
+
+The repository reads the `code` from the PostgREST error body and maps it to a
+typed sentinel (`internal/repository/errors.go`, HTTP-agnostic); the service maps
+those sentinels to `*apperr.Error` with the right status. Each layer only knows
+about the one below it.
 
 ### Testability
 
@@ -119,6 +140,9 @@ The service depends on a `RepositoryProvider` interface, not the concrete
 repository, so it is unit-tested with a generated mock (`go.uber.org/mock`) — no
 live database. Business logic (validation, error mapping) is covered by table-driven
 `_Ok` / `_Error` tests.
+
+Current coverage of the service layer is **~98%** of statements
+(`go test ./internal/service/ -cover`).
 
 ### Observability & lifecycle
 
@@ -130,9 +154,9 @@ live database. Business logic (validation, error mapping) is covered by table-dr
   that id, so one request is greppable end-to-end.
 - **Access log** — one line per request with method, path, status, `duration_ms`.
 - **Panic recovery** — a panic becomes a logged `500`, not a crashed process.
-- **Graceful shutdown** — `SIGINT`/`SIGTERM` triggers `srv.Shutdown` with a 15s
-  deadline, so in-flight requests drain instead of being dropped. The `http.Server`
-  also sets read/write/idle timeouts.
+- **Graceful shutdown** — `SIGINT`/`SIGTERM` triggers `srv.Shutdown` with a
+  configurable deadline, so in-flight requests drain instead of being dropped. The
+  `http.Server` read/header/write/idle timeouts are configurable too (see config).
 - **Health check** — `GET /healthz` returns `{"status":"ok"}` with no dependencies.
 
 Logs are emitted via `logging.FromContext(ctx)`, never `slog.Info` directly, so the
@@ -151,6 +175,18 @@ standard and is left as a documented design to keep the focus tight:
 
 ## Tradeoffs / what I'd change with more time
 
+- **No dedicated validation layer.** Request validation currently lives inside the
+  service methods, which mixes input-shape checks with business logic and clutters
+  the service. I'd extract a validation layer (or use a validator on the request
+  DTOs) so the service receives already-valid input and focuses on domain rules.
+- **Raw PostgREST filter strings leak column names into the service.** The optimistic
+  update passes fragments like `"milestones_approved=eq."+prev` and `"status=eq.active"`
+  from the service into the repository. This couples the service to PostgREST's query
+  syntax and to exact column names — a schema rename silently breaks it, with no
+  compile-time check. I'd move these behind a typed repository API (e.g.
+  `UpdateApproved(id, expectedApproved int)`) or derive column names from the model
+  (struct tags / generated constants) so they stay in sync and the query dialect
+  stays inside the repository.
 - **Logic split across Go and SQL.** Claim validation now lives in the function,
   approve in Go. It works but duplicates some rules; with more time I'd pick one
   home (likely move both to SQL functions for consistency, or go pgx end-to-end).

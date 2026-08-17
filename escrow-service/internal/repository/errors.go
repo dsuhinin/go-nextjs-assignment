@@ -18,8 +18,10 @@ var (
 	ErrNotFound = errors.New("escrow not found")
 	// ErrForbidden means the caller is not allowed to perform the action.
 	ErrForbidden = errors.New("caller is not authorised")
-	// ErrInvalidState means the escrow is not in a state that allows the action.
+	// ErrInvalidState means the action is not valid for the current counts.
 	ErrInvalidState = errors.New("invalid state transition")
+	// ErrNotActive means the escrow status is not "active".
+	ErrNotActive = errors.New("escrow is not active")
 )
 
 // mapRPCError translates a PostgREST error body into a repository sentinel using
@@ -45,7 +47,11 @@ func mapRPCError(resp *http.Response) error {
 		return ErrForbidden
 	case "ES003":
 		return ErrInvalidState
-	case "23505": // unique_violation on outbox — milestone already claimed
+	case "ES004":
+		return ErrNotActive
+	case "ES005": // milestone already claimed (idempotent retry)
+		return ErrConflict
+	case "23505": // unique_violation on outbox — same milestone number
 		return ErrConflict
 	default:
 		return fmt.Errorf("claim milestone: unexpected status %d: %s", resp.StatusCode, string(raw))

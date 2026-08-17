@@ -2,32 +2,25 @@ package service
 
 import (
 	"errors"
-	"fmt"
 
+	"github.com/kontrora/escrow-service/internal/apperr"
 	"github.com/kontrora/escrow-service/internal/repository"
 )
 
-// Sentinel errors — map to HTTP status codes in the handler layer.
-var (
-	ErrNotFound     = errors.New("escrow not found")
-	ErrForbidden    = errors.New("caller is not authorised for this action")
-	ErrInvalidInput = errors.New("invalid input")
-	ErrInvalidState = errors.New("invalid state transition")
-	ErrConflict     = errors.New("concurrent modification conflict")
-)
-
-// mapClaimError translates repository sentinels into service sentinels.
+// mapClaimError translates repository sentinels into structured app errors.
 func mapClaimError(err error) error {
 	switch {
 	case errors.Is(err, repository.ErrNotFound):
-		return ErrNotFound
+		return apperr.NotFound("escrow not found")
 	case errors.Is(err, repository.ErrForbidden):
-		return ErrForbidden
+		return apperr.Forbidden("caller is not the contractor")
+	case errors.Is(err, repository.ErrNotActive):
+		return apperr.BadRequest("escrow is not active")
 	case errors.Is(err, repository.ErrInvalidState):
-		return fmt.Errorf("%w: no approved milestones available to claim", ErrInvalidState)
+		return apperr.Conflict("no approved milestones available to claim")
 	case errors.Is(err, repository.ErrConflict):
-		return fmt.Errorf("%w: milestone already claimed; retry", ErrConflict)
+		return apperr.Conflict("milestone already claimed; retry")
 	default:
-		return err
+		return apperr.Internal(err)
 	}
 }

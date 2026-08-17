@@ -43,20 +43,28 @@ CREATE POLICY "outbox_service_role_all" ON outbox
   USING (TRUE) WITH CHECK (TRUE);
 
 -- =============================================================
--- claim_milestone(p_id, p_caller)
+-- claim_milestone(p_id, p_caller, p_milestone_no)
+--
+-- The contractor claims a SPECIFIC milestone number. Passing the target number
+-- (instead of "claim the next one") is what makes the call idempotent: a retry
+-- after a lost response re-sends the same number, so it is recognised as already
+-- claimed instead of claiming another milestone. The valid claim is always
+-- milestones_claimed + 1, and it must be approved.
 --
 -- Validates the caller and state, then performs the claim and the outbox insert
 -- in one transaction. Business errors are raised with custom SQLSTATE codes so
 -- the Go layer can map them to typed errors WITHOUT parsing message text:
 --
---   ES001 -> not found        -> 404
---   ES002 -> forbidden        -> 403
---   ES003 -> invalid state    -> 409
---   23505 -> unique_violation -> 409 (already claimed; idempotent retry)
+--   ES001 -> not found          -> 404
+--   ES002 -> forbidden          -> 403
+--   ES003 -> not claimable next -> 409 (wrong number or not approved yet)
+--   ES004 -> escrow not active  -> 400
+--   ES005 -> already claimed     -> 409 (idempotent retry)
+--   23505 -> unique_violation   -> 409 (outbox backstop for the same number)
 --
 -- Returns the updated escrow row (PostgREST serialises it as JSON).
 -- =============================================================
-CREATE OR REPLACE FUNCTION claim_milestone(p_id UUID, p_caller UUID)
+CREATE OR REPLACE FUNCTION claim_milestone(p_id UUID, p_caller UUID, p_milestone_no INT)
 RETURNS SETOF escrows
 LANGUAGE plpgsql
 AS $$
@@ -74,23 +82,33 @@ BEGIN
     RAISE EXCEPTION 'caller is not the contractor' USING ERRCODE = 'ES002';
   END IF;
   IF e.status <> 'active' THEN
-    RAISE EXCEPTION 'escrow is not active' USING ERRCODE = 'ES003';
-  END IF;
-  IF e.milestones_claimed >= e.milestones_approved THEN
-    RAISE EXCEPTION 'no approved milestones to claim' USING ERRCODE = 'ES003';
+    RAISE EXCEPTION 'escrow is not active' USING ERRCODE = 'ES004';
   END IF;
 
-  -- Claim the milestone, and mark the escrow completed only when the LAST
-  -- milestone is claimed (fully paid out), not when it was merely approved.
+  -- Idempotency: this milestone (or an earlier one) was already claimed. A
+  -- retry of a committed claim lands here and changes nothing.
+  IF p_milestone_no <= e.milestones_claimed THEN
+    RAISE EXCEPTION 'milestone already claimed' USING ERRCODE = 'ES005';
+  END IF;
+
+  -- The only claimable milestone is the next one, and it must be approved.
+  IF p_milestone_no <> e.milestones_claimed + 1 OR p_milestone_no > e.milestones_approved THEN
+    RAISE EXCEPTION 'milestone is not available to claim' USING ERRCODE = 'ES003';
+  END IF;
+
+  -- Claim it, and mark the escrow completed only when the LAST milestone is
+  -- claimed (fully paid out), not when it was merely approved.
   UPDATE escrows
-     SET milestones_claimed = milestones_claimed + 1,
-         status = CASE WHEN milestones_claimed + 1 = total_milestones
+     SET milestones_claimed = p_milestone_no,
+         status = CASE WHEN p_milestone_no = total_milestones
                        THEN 'completed' ELSE status END
    WHERE id = p_id
   RETURNING * INTO e;
 
+  -- Written atomically with the claim. UNIQUE(escrow_id, milestone_no) is a
+  -- final backstop against two intents for the same number.
   INSERT INTO outbox (escrow_id, milestone_no, amount_cents)
-       VALUES (p_id, e.milestones_claimed, e.amount_per_milestone);
+       VALUES (p_id, p_milestone_no, e.amount_per_milestone);
 
   RETURN NEXT e;
 END;

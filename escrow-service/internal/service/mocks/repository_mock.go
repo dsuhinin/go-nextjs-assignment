@@ -42,18 +42,18 @@ func (m *MockRepositoryProvider) EXPECT() *MockRepositoryProviderMockRecorder {
 }
 
 // ClaimMilestone mocks base method.
-func (m *MockRepositoryProvider) ClaimMilestone(ctx context.Context, id, callerID string) (*model.Escrow, error) {
+func (m *MockRepositoryProvider) ClaimMilestone(ctx context.Context, id, callerID string, milestoneNo int) (*model.Escrow, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ClaimMilestone", ctx, id, callerID)
+	ret := m.ctrl.Call(m, "ClaimMilestone", ctx, id, callerID, milestoneNo)
 	ret0, _ := ret[0].(*model.Escrow)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // ClaimMilestone indicates an expected call of ClaimMilestone.
-func (mr *MockRepositoryProviderMockRecorder) ClaimMilestone(ctx, id, callerID any) *gomock.Call {
+func (mr *MockRepositoryProviderMockRecorder) ClaimMilestone(ctx, id, callerID, milestoneNo any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimMilestone", reflect.TypeOf((*MockRepositoryProvider)(nil).ClaimMilestone), ctx, id, callerID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimMilestone", reflect.TypeOf((*MockRepositoryProvider)(nil).ClaimMilestone), ctx, id, callerID, milestoneNo)
 }
 
 // Create mocks base method.

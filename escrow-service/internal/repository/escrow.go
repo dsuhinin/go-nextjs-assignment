@@ -156,8 +156,12 @@ func (r *Repository) UpdateConditional(ctx context.Context, e *model.Escrow, fil
 // saved together: a function body is one transaction, so both happen or neither
 // does. Two separate REST calls could not promise that. If the claim is
 // rejected, the function returns a SQLSTATE code that we turn into a typed error.
-func (r *Repository) ClaimMilestone(ctx context.Context, id, callerID string) (*model.Escrow, error) {
-	body, err := json.Marshal(map[string]string{"p_id": id, "p_caller": callerID})
+func (r *Repository) ClaimMilestone(ctx context.Context, id, callerID string, milestoneNo int) (*model.Escrow, error) {
+	body, err := json.Marshal(map[string]any{
+		"p_id":           id,
+		"p_caller":       callerID,
+		"p_milestone_no": milestoneNo,
+	})
 	if err != nil {
 		return nil, err
 	}

@@ -39,3 +39,10 @@ type CreateEscrowRequest struct {
 type MilestoneActionRequest struct {
 	CallerID string `json:"caller_id"`
 }
+
+// ClaimMilestoneRequest carries the caller's identity and the specific milestone
+// number being claimed. Passing the number makes the claim idempotent.
+type ClaimMilestoneRequest struct {
+	CallerID    string `json:"caller_id"`
+	MilestoneNo int    `json:"milestone_no"`
+}

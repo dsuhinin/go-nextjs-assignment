@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/gorilla/mux"
+	"github.com/kontrora/escrow-service/internal/logging"
 	"github.com/kontrora/escrow-service/internal/model"
 	"github.com/kontrora/escrow-service/internal/service"
 )
@@ -20,8 +21,14 @@ func New(svc *service.Service) *Handler {
 	return &Handler{svc: svc}
 }
 
-// errorResponse writes a JSON error body with the given status code.
-func errorResponse(w http.ResponseWriter, status int, msg string) {
+// errorResponse writes a JSON error body with the given status code. Server-side
+// (5xx) failures are logged with the request-scoped logger so they can be
+// diagnosed from logs alone.
+func errorResponse(w http.ResponseWriter, r *http.Request, status int, msg string) {
+	if status >= http.StatusInternalServerError {
+		logging.FromContext(r.Context()).Error("request failed",
+			"status", status, "error", msg)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
@@ -56,13 +63,13 @@ func statusForErr(err error) int {
 func (h *Handler) CreateEscrow(w http.ResponseWriter, r *http.Request) {
 	var req model.CreateEscrowRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		errorResponse(w, http.StatusBadRequest, "invalid JSON body")
+		errorResponse(w, r, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 
 	escrow, err := h.svc.CreateEscrow(r.Context(), req)
 	if err != nil {
-		errorResponse(w, statusForErr(err), err.Error())
+		errorResponse(w, r, statusForErr(err), err.Error())
 		return
 	}
 
@@ -75,7 +82,7 @@ func (h *Handler) GetEscrow(w http.ResponseWriter, r *http.Request) {
 
 	escrow, err := h.svc.GetEscrow(r.Context(), id)
 	if err != nil {
-		errorResponse(w, statusForErr(err), err.Error())
+		errorResponse(w, r, statusForErr(err), err.Error())
 		return
 	}
 
@@ -88,17 +95,17 @@ func (h *Handler) ApproveMilestone(w http.ResponseWriter, r *http.Request) {
 
 	var req model.MilestoneActionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		errorResponse(w, http.StatusBadRequest, "invalid JSON body")
+		errorResponse(w, r, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 	if req.CallerID == "" {
-		errorResponse(w, http.StatusBadRequest, "caller_id is required")
+		errorResponse(w, r, http.StatusBadRequest, "caller_id is required")
 		return
 	}
 
 	escrow, err := h.svc.ApproveMilestone(r.Context(), id, req.CallerID)
 	if err != nil {
-		errorResponse(w, statusForErr(err), err.Error())
+		errorResponse(w, r, statusForErr(err), err.Error())
 		return
 	}
 
@@ -111,17 +118,17 @@ func (h *Handler) ClaimMilestone(w http.ResponseWriter, r *http.Request) {
 
 	var req model.MilestoneActionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		errorResponse(w, http.StatusBadRequest, "invalid JSON body")
+		errorResponse(w, r, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 	if req.CallerID == "" {
-		errorResponse(w, http.StatusBadRequest, "caller_id is required")
+		errorResponse(w, r, http.StatusBadRequest, "caller_id is required")
 		return
 	}
 
 	escrow, err := h.svc.ClaimMilestone(r.Context(), id, req.CallerID)
 	if err != nil {
-		errorResponse(w, statusForErr(err), err.Error())
+		errorResponse(w, r, statusForErr(err), err.Error())
 		return
 	}
 

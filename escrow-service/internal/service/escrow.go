@@ -12,22 +12,23 @@ import (
 	"github.com/kontrora/escrow-service/internal/repository"
 )
 
-// Sentinel errors — map to HTTP status codes in the handler layer.
-var (
-	ErrNotFound     = errors.New("escrow not found")
-	ErrForbidden    = errors.New("caller is not authorised for this action")
-	ErrInvalidInput = errors.New("invalid input")
-	ErrInvalidState = errors.New("invalid state transition")
-	ErrConflict     = errors.New("concurrent modification conflict")
-)
+// RepositoryProvider abstracts persistence so the service can be tested with a mock.
+//
+//go:generate mockgen -source=escrow.go -destination=mocks/repository_mock.go -package=mocks
+type RepositoryProvider interface {
+	Create(ctx context.Context, e *model.Escrow) (*model.Escrow, error)
+	GetByID(ctx context.Context, id string) (*model.Escrow, error)
+	UpdateConditional(ctx context.Context, e *model.Escrow, filters ...string) (*model.Escrow, error)
+	ClaimMilestone(ctx context.Context, id, callerID string) (*model.Escrow, error)
+}
 
 // Service contains the business logic for escrow operations.
 type Service struct {
-	repo *repository.Repository
+	repo RepositoryProvider
 }
 
 // New creates a Service backed by repo.
-func New(repo *repository.Repository) *Service {
+func New(repo RepositoryProvider) *Service {
 	return &Service{repo: repo}
 }
 
@@ -92,18 +93,22 @@ func (s *Service) ApproveMilestone(ctx context.Context, id, callerID string) (*m
 	if e.ClientID != callerID {
 		return nil, ErrForbidden
 	}
+	if e.Status != model.StatusActive {
+		return nil, fmt.Errorf("%w: escrow is %s, not active", ErrInvalidState, e.Status)
+	}
 	if e.MilestonesApproved >= e.TotalMilestones {
 		return nil, fmt.Errorf("%w: all milestones are already approved", ErrInvalidState)
 	}
 
 	prevApproved := e.MilestonesApproved
 	e.MilestonesApproved++
-	if e.MilestonesApproved == e.TotalMilestones {
-		e.Status = model.StatusCompleted
-	}
 
+	// The escrow is completed only when the last milestone is CLAIMED (paid),
+	// not merely approved — so approve never sets StatusCompleted. The CAS also
+	// pins status=active so a concurrent cancel cannot be overwritten.
 	updated, err := s.repo.UpdateConditional(ctx, e,
 		"milestones_approved=eq."+strconv.Itoa(prevApproved),
+		"status=eq.active",
 	)
 	if err != nil {
 		if errors.Is(err, repository.ErrConflict) {
@@ -114,50 +119,15 @@ func (s *Service) ApproveMilestone(ctx context.Context, id, callerID string) (*m
 	return updated, nil
 }
 
-// ClaimMilestone increments milestones_claimed by 1.
+// ClaimMilestone claims the next approved milestone for the contractor.
 //
-// The ledger update (milestones_claimed += 1) must be a durable claim BEFORE any
-// fund-transfer side effect. A SELECT … FOR UPDATE SKIP LOCKED outside a
-// transaction does not count as claiming — the lock is gone before the provider
-// is called, so two workers can still process the same row.
-//
-// Writing state first means a crash after the write but before the transfer
-// needs retry/reconciliation, not a double-payment window.
+// A claim moves money, so it goes through the claim_milestone function, which
+// records the claim and the payment intent in one transaction. Validation and
+// locking happen inside the function; here we just translate its errors.
 func (s *Service) ClaimMilestone(ctx context.Context, id, callerID string) (*model.Escrow, error) {
-	e, err := s.repo.GetByID(ctx, id)
+	updated, err := s.repo.ClaimMilestone(ctx, id, callerID)
 	if err != nil {
-		return nil, err
+		return nil, mapClaimError(err)
 	}
-	if e == nil {
-		return nil, ErrNotFound
-	}
-	if e.ContractorID != callerID {
-		return nil, ErrForbidden
-	}
-	if e.MilestonesClaimed >= e.MilestonesApproved {
-		return nil, fmt.Errorf("%w: no approved milestones available to claim", ErrInvalidState)
-	}
-	if e.MilestonesClaimed >= e.TotalMilestones {
-		return nil, fmt.Errorf("%w: all milestones have already been claimed", ErrInvalidState)
-	}
-
-	prevClaimed := e.MilestonesClaimed
-	e.MilestonesClaimed++
-
-	updated, err := s.repo.UpdateConditional(ctx, e,
-		"milestones_claimed=eq."+strconv.Itoa(prevClaimed),
-		"milestones_approved=eq."+strconv.Itoa(e.MilestonesApproved),
-	)
-	if err != nil {
-		if errors.Is(err, repository.ErrConflict) {
-			return nil, fmt.Errorf("%w: claim lost a race; retry", ErrConflict)
-		}
-		return nil, err
-	}
-
-	// TODO: trigger fund transfer (or enqueue an outbox row in the SAME
-	// transaction / as part of the claim write). Do not rely on row locks
-	// that were taken outside that write.
-
 	return updated, nil
 }

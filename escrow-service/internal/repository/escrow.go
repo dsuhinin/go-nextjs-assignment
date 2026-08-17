@@ -3,7 +3,6 @@ package repository
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,9 +12,6 @@ import (
 
 	"github.com/kontrora/escrow-service/internal/model"
 )
-
-// ErrConflict means a conditional update matched zero rows (lost the race).
-var ErrConflict = errors.New("concurrent modification conflict")
 
 // Repository handles persistence of Escrow records via Supabase REST API.
 type Repository struct {
@@ -57,7 +53,7 @@ func (r *Repository) Create(ctx context.Context, e *model.Escrow) (*model.Escrow
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer closeBody(ctx, "Create", resp.Body)
 
 	if resp.StatusCode != http.StatusCreated {
 		b, _ := io.ReadAll(resp.Body)
@@ -86,14 +82,21 @@ func (r *Repository) GetByID(ctx context.Context, id string) (*model.Escrow, err
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer closeBody(ctx, "GetByID", resp.Body)
+
+	// Surface non-2xx responses as errors instead of decoding them into an empty
+	// slice, which would masquerade a Supabase auth/5xx failure as "not found".
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("get escrow: unexpected status %d: %s", resp.StatusCode, string(b))
+	}
 
 	var rows []model.Escrow
 	if err := json.NewDecoder(resp.Body).Decode(&rows); err != nil {
 		return nil, err
 	}
 	if len(rows) == 0 {
-		return nil, nil // caller checks for nil → 404
+		return nil, nil // genuinely no row → caller maps nil to 404
 	}
 	return &rows[0], nil
 }
@@ -124,7 +127,7 @@ func (r *Repository) UpdateConditional(ctx context.Context, e *model.Escrow, fil
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer closeBody(ctx, "UpdateConditional", resp.Body)
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		b, _ := io.ReadAll(resp.Body)
@@ -142,6 +145,45 @@ func (r *Repository) UpdateConditional(ctx context.Context, e *model.Escrow, fil
 	}
 	if len(rows) == 0 {
 		return nil, ErrConflict
+	}
+	return &rows[0], nil
+}
+
+// ClaimMilestone claims the next milestone by calling the claim_milestone
+// function in Postgres (via /rpc).
+//
+// We use a DB function because the claim and the outbox payment intent must be
+// saved together: a function body is one transaction, so both happen or neither
+// does. Two separate REST calls could not promise that. If the claim is
+// rejected, the function returns a SQLSTATE code that we turn into a typed error.
+func (r *Repository) ClaimMilestone(ctx context.Context, id, callerID string) (*model.Escrow, error) {
+	body, err := json.Marshal(map[string]string{"p_id": id, "p_caller": callerID})
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		r.baseURL+"/rpc/claim_milestone", strings.NewReader(string(body)))
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := r.do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer closeBody(ctx, "ClaimMilestone", resp.Body)
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, mapRPCError(resp)
+	}
+
+	var rows []model.Escrow
+	if err := json.NewDecoder(resp.Body).Decode(&rows); err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("claim milestone: empty response")
 	}
 	return &rows[0], nil
 }
